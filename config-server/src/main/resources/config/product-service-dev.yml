@@ -1,0 +1,13 @@
+app:
+  environment: development
+  seed-data: true
+
+spring:
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/productdb_dev
+  jpa:
+    show-sql: true
+
+logging:
+  level:
+    edu.arizona: DEBUG
