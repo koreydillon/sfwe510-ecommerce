@@ -1,0 +1,101 @@
+# Profile is chosen at launch time:
+#   docker compose up --build              -> dev
+#   PROFILE=prod docker compose up --build -> prod
+services:
+  config-server:
+    build: ../config-server
+    image: sfwe510/config-server:0.0.1-SNAPSHOT
+    ports:
+      - "8071:8071"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8071/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - backend
+
+  product-db:
+    image: postgres:16
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: "postgres"
+      POSTGRES_PASSWORD: "postgres"
+    volumes:
+      - product-db-data:/var/lib/postgresql/data
+      - ./init/product-db.sql:/docker-entrypoint-initdb.d/1-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - backend
+
+  order-db:
+    image: postgres:16
+    ports:
+      - "5434:5432"
+    environment:
+      POSTGRES_USER: "postgres"
+      POSTGRES_PASSWORD: "postgres"
+    volumes:
+      - order-db-data:/var/lib/postgresql/data
+      - ./init/order-db.sql:/docker-entrypoint-initdb.d/1-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - backend
+
+  product-service:
+    build: ../product-service
+    image: sfwe510/product-service:0.0.1-SNAPSHOT
+    environment:
+      SPRING_PROFILES_ACTIVE: "${PROFILE:-dev}"
+      CONFIG_SERVER_URI: "http://config-server:8071"
+      DB_HOST: "product-db"
+      DB_PORT: "5432"
+      DB_USERNAME: "postgres"
+      DB_PASSWORD: "postgres"
+    depends_on:
+      config-server:
+        condition: service_healthy
+      product-db:
+        condition: service_healthy
+    ports:
+      - "8081:8081"
+    networks:
+      - backend
+
+  order-service:
+    build: ../order-service
+    image: sfwe510/order-service:0.0.1-SNAPSHOT
+    environment:
+      SPRING_PROFILES_ACTIVE: "${PROFILE:-dev}"
+      CONFIG_SERVER_URI: "http://config-server:8071"
+      DB_HOST: "order-db"
+      DB_PORT: "5432"
+      DB_USERNAME: "postgres"
+      DB_PASSWORD: "postgres"
+    depends_on:
+      config-server:
+        condition: service_healthy
+      order-db:
+        condition: service_healthy
+    ports:
+      - "8082:8082"
+    networks:
+      - backend
+
+volumes:
+  product-db-data:
+  order-db-data:
+
+networks:
+  backend:
+    driver: bridge
