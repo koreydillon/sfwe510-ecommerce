@@ -2,15 +2,25 @@ package edu.arizona.sfwe510.order.service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.keycloak.KeycloakPrincipal;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import edu.arizona.sfwe510.order.client.ProductClient;
+import edu.arizona.sfwe510.order.client.ProductSnapshot;
+import edu.arizona.sfwe510.order.dto.OrderDetails;
 import edu.arizona.sfwe510.order.dto.OrderItemRequest;
 import edu.arizona.sfwe510.order.dto.OrderRequest;
+import edu.arizona.sfwe510.order.exception.CatalogUnavailableException;
+import edu.arizona.sfwe510.order.exception.ProductNotFoundException;
 import edu.arizona.sfwe510.order.exception.ResourceNotFoundException;
 import edu.arizona.sfwe510.order.model.Order;
 import edu.arizona.sfwe510.order.model.OrderItem;
@@ -24,9 +34,11 @@ public class OrderService {
 	private static final Logger log = LoggerFactory.getLogger(OrderService.class);
 
 	private final OrderRepository repository;
+	private final ProductClient productClient;
 
-	public OrderService(OrderRepository repository) {
+	public OrderService(OrderRepository repository, ProductClient productClient) {
 		this.repository = repository;
+		this.productClient = productClient;
 	}
 
 	@Transactional(readOnly = true)
@@ -58,6 +70,43 @@ public class OrderService {
 		Order saved = repository.save(order);
 		log.debug("Created order {} for {} totaling {}", saved.getId(), saved.getCustomerEmail(), saved.getTotalAmount());
 		return saved;
+	}
+
+	/**
+	 * Creates an order for an authenticated caller. Each line's sku, name and price come
+	 * from the product service, called through the gateway with the caller's token.
+	 * The seed data path calls create() directly because no user token exists at startup.
+	 */
+	public Order createFromCatalog(OrderRequest request) {
+		for (OrderItemRequest item : request.getItems()) {
+			ProductSnapshot product = productClient.getProduct(item.getProductId());
+			if (product.isFromCatalog()) {
+				if (!product.isActive()) {
+					throw new ProductNotFoundException("Product " + product.getId() + " is no longer sold");
+				}
+				item.setProductSku(product.getSku());
+				item.setProductName(product.getName());
+				item.setUnitPrice(product.getPrice());
+			} else if (item.getProductSku() == null || item.getProductName() == null || item.getUnitPrice() == null) {
+				throw new CatalogUnavailableException("The catalog is temporarily unavailable. Try again shortly.");
+			} else {
+				log.warn("Catalog down, accepting client snapshot for product {}", item.getProductId());
+			}
+		}
+		return create(request);
+	}
+
+	/**
+	 * The order plus the live catalog entry for each product in it.
+	 */
+	@Transactional(readOnly = true)
+	public OrderDetails getDetails(Long id) {
+		Order order = getById(id);
+		Map<Long, ProductSnapshot> catalog = new LinkedHashMap<>();
+		for (OrderItem item : order.getItems()) {
+			catalog.computeIfAbsent(item.getProductId(), productClient::getProduct);
+		}
+		return new OrderDetails(currentUsername(), order, catalog);
 	}
 
 	public Order update(Long id, OrderRequest request) {
@@ -96,6 +145,15 @@ public class OrderService {
 			order.addItem(item);
 		}
 		order.setTotalAmount(computeTotal(order));
+	}
+
+	private static String currentUsername() {
+		Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+		if (auth != null && auth.getPrincipal() instanceof KeycloakPrincipal) {
+			KeycloakPrincipal<?> principal = (KeycloakPrincipal<?>) auth.getPrincipal();
+			return principal.getKeycloakSecurityContext().getToken().getPreferredUsername();
+		}
+		return auth == null ? "anonymous" : auth.getName();
 	}
 
 	private BigDecimal computeTotal(Order order) {
