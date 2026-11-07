@@ -1,180 +1,174 @@
-# SFWE 510 Phase 1: E-Commerce Microservices
+# SFWE 510 E-Commerce Microservices (Phase 2: Security)
 
-This system manages a product catalog and customer orders as two independent Spring Boot microservices, each with its own PostgreSQL database. A Spring Cloud Config Server supplies their configuration, and the active profile (dev or prod) is chosen at launch without editing any file.
+A product catalog and customer orders, built as two Spring Boot microservices behind a Spring Cloud Gateway. Keycloak handles authentication, authorization, user registration and password reset. Eureka handles service discovery. A Gatling stress test drives authenticated traffic through the gateway to show scalability and resilience.
+
+Phase 1 (canonical model, Docker, dev and prod profiles) is unchanged underneath. See `docs/CANONICAL_MODEL.md`. The design for Phase 2 is in `docs/PHASE2_SECURITY.md`.
+
+## What Phase 2 adds
+
+| Requirement | How it is done |
+|---|---|
+| Authentication | Keycloak 11 realm `ecommerce`. Clients get a JWT with the OAuth2 password grant. Both services are bearer-only Keycloak resource servers and reject missing or forged tokens with 401. |
+| Authorization | Client roles `ADMIN` and `USER` on client `ecommerce-app`, granted through realm roles `ecommerce-admin` and `ecommerce-user`. `@RolesAllowed` on every endpoint: catalog changes, order status changes and order deletes are admin-only (403 for customers). |
+| User registration | Self-service sign-up on Keycloak's login page. New users get `ecommerce-user` by default. |
+| Password reminder | "Forgot Password?" on Keycloak's login page. Keycloak emails a reset link through SMTP to Mailpit, a local inbox at http://localhost:8025. |
+| Bearer token across services | Creating an order or reading its details makes the order service call the product service through the gateway with `KeycloakRestTemplate`, which forwards the caller's token. |
+| Service discovery | Eureka (8070). The gateway routes to `lb://product-service` and `lb://order-service`, resolved through Eureka and load-balanced across every registered instance. |
+| Scalability and resilience | `docker compose up --scale` adds replicas that register and take traffic with no config change. Gateway retries on GET, plus Resilience4j retry and circuit breaker on the order-to-product call. Gatling runs authenticated load the whole time. |
+| Through a gateway | Every API call goes through port 8072. The services and databases publish no host ports. |
 
 ## Prerequisites
 
-- Java 11
-- Maven 3.6 or newer
-- Docker with Docker Compose v2 (`docker compose`)
+- Docker with Docker Compose v2. The images build from source inside Docker, so Java and Maven on the host are optional.
+- This line in your hosts file, so the browser, Postman and the services all reach Keycloak by the same name (a token's issuer must match what the services expect):
 
-Check them:
+  ```bash
+  echo "127.0.0.1 keycloak" | sudo tee -a /etc/hosts      # macOS / Linux
+  ```
 
-```bash
-java -version
-mvn -version
-docker version
-docker compose version
-```
-
-## Project Layout
-
-| Folder              | Contents                                                              |
-|---------------------|-----------------------------------------------------------------------|
-| `config-server/`    | Spring Cloud Config Server. Config files live in `src/main/resources/config/` |
-| `product-service/`  | Catalog context: products                                             |
-| `order-service/`    | Ordering context: orders and order items                              |
-| `docker/`           | `docker-compose.yml` and the database init scripts                    |
-| `postman/`          | Postman collection                                                    |
-| `docs/`             | `CANONICAL_MODEL.md`: bounded contexts, entities, and conventions     |
+  On Windows, add `127.0.0.1 keycloak` to `C:\Windows\System32\drivers\etc\hosts` as Administrator.
 
 ## Ports
 
-| Component       | Host port | Notes                                         |
-|-----------------|-----------|-----------------------------------------------|
-| config-server   | 8071      | Health at `/actuator/health`                  |
-| product-service | 8081      | `/api/products`, `/api/info`                  |
-| order-service   | 8082      | `/api/orders`, `/api/info`                    |
-| product-db      | 5433      | PostgreSQL, databases `productdb_dev` and `productdb_prod` |
-| order-db        | 5434      | PostgreSQL, databases `orderdb_dev` and `orderdb_prod`     |
+| Component | Host port | Notes |
+|---|---|---|
+| gateway-server | 8072 | The only way to call the APIs: `/api/products/**`, `/api/orders/**` |
+| keycloak | 8080 | Admin console http://keycloak:8080/auth/admin (admin / admin) |
+| mailpit | 8025 | Web inbox for password-reset emails |
+| eureka-server | 8070 | Dashboard http://localhost:8070 |
+| config-server | 8071 | Health at `/actuator/health` |
+| product-service, order-service, databases | none | Reachable only inside the Docker network |
 
-Database user and password are both `postgres`.
-
-## Build
-
-Each service is its own Maven project:
-
-```bash
-(cd config-server && mvn clean package)
-(cd product-service && mvn clean package)
-(cd order-service && mvn clean package)
-```
-
-The Docker images build from source, so this step is optional before running Compose.
-
-## Run in Dev
+## Run
 
 ```bash
 cd docker
-docker compose up --build
+docker compose up --build -d
 ```
 
-Dev uses the `_dev` databases, loads seed data (8 products, 3 orders), logs SQL, and logs `edu.arizona` at DEBUG.
+The first build takes a few minutes. Keycloak runs under emulation on Apple Silicon and needs about a minute after it starts. The system is ready when:
 
-## Run in Prod
+- http://keycloak:8080/auth/realms/ecommerce returns the realm's JSON
+- http://localhost:8070 lists GATEWAY-SERVER, PRODUCT-SERVICE and ORDER-SERVICE
+
+The Compose project is named `sfwe510`, so the containers are `sfwe510-gateway-server-1`, `sfwe510-keycloak-1` and so on. Prod profile: `PROFILE=prod docker compose up --build -d`. Stop: `docker compose down`. Reset all data, including Keycloak users created at runtime: `docker compose down -v`.
+
+## Users
+
+| Username | Password | Realm role | Can do |
+|---|---|---|---|
+| `shop.admin` | `Password1!` | ecommerce-admin (ADMIN, USER) | Everything |
+| `shop.customer` | `Password1!` | ecommerce-user (USER) | Browse products, place and view orders |
+| anyone who registers | their choice | ecommerce-user (USER) | Same as shop.customer |
+
+Client: `ecommerce-app`, secret `3f6c2b8e-9d41-4a7e-b5c0-7e2a91d4f863`. Access tokens last 30 minutes.
+
+## Access rules
+
+| Endpoint | USER | ADMIN |
+|---|---|---|
+| `GET /api/products`, `GET /api/products/{id}` | yes | yes |
+| `POST`, `PUT`, `DELETE /api/products...` | 403 | yes |
+| `GET /api/orders`, `GET /api/orders/{id}`, `GET /api/orders/{id}/details` | yes | yes |
+| `POST /api/orders`, `PUT /api/orders/{id}` | yes | yes |
+| `PATCH /api/orders/{id}/status`, `DELETE /api/orders/{id}` | 403 | yes |
+| any endpoint without a valid token | 401 | 401 |
+
+## Try it with curl
 
 ```bash
-cd docker
-docker compose down
-PROFILE=prod docker compose up --build
+# 1. Get a token (password grant, straight to Keycloak)
+TOKEN=$(curl -s -u ecommerce-app:3f6c2b8e-9d41-4a7e-b5c0-7e2a91d4f863 \
+  -d grant_type=password -d username=shop.customer -d 'password=Password1!' \
+  http://keycloak:8080/auth/realms/ecommerce/protocol/openid-connect/token | jq -r .access_token)
+
+# 2. No token: 401
+curl -i http://localhost:8072/api/products
+
+# 3. With the token: 200
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8072/api/products
+
+# 4. Place an order with only productId and quantity. The order service fetches the
+#    name and price from the product service, forwarding the same token.
+curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"customerEmail":"alice.nguyen@example.com","items":[{"productId":1,"quantity":2}]}' \
+  http://localhost:8072/api/orders
+
+# 5. Customers cannot delete orders: 403
+curl -i -X DELETE -H "Authorization: Bearer $TOKEN" http://localhost:8072/api/orders/1
 ```
 
-Prod uses the `_prod` databases, loads no seed data, does not log SQL, and logs `edu.arizona` at INFO.
+## Registration and password reset
 
-Add `-d` to either command to run in the background, then follow logs with `docker compose logs -f product-service order-service`.
-
-## Verify the Active Profile
-
-Each service reports the profile it is running:
-
-```bash
-curl http://localhost:8081/api/info
-curl http://localhost:8082/api/info
-```
-
-Dev returns:
-
-```json
-{"service":"product-service","profile":"dev","environment":"development","seedData":true}
-```
-
-Prod returns:
-
-```json
-{"service":"product-service","profile":"prod","environment":"production","seedData":false}
-```
-
-To compare what the config server hands out for each profile:
-
-```bash
-curl http://localhost:8071/product-service/dev
-curl http://localhost:8071/product-service/prod
-curl http://localhost:8071/order-service/dev
-curl http://localhost:8071/order-service/prod
-```
-
-## API Quick Reference
-
-Products (`http://localhost:8081`):
-
-```bash
-curl http://localhost:8081/api/products
-curl "http://localhost:8081/api/products?category=BOOKS"
-curl http://localhost:8081/api/products/1
-curl -X POST http://localhost:8081/api/products -H "Content-Type: application/json" \
-  -d '{"sku":"HOME-3002","name":"Linen Duvet Cover","price":159.00,"category":"HOME","stockQuantity":15}'
-curl -X PUT http://localhost:8081/api/products/9 -H "Content-Type: application/json" \
-  -d '{"sku":"HOME-3002","name":"Linen Duvet Cover","price":149.00,"category":"HOME","stockQuantity":12}'
-curl -X DELETE http://localhost:8081/api/products/9
-```
-
-Orders (`http://localhost:8082`):
-
-```bash
-curl http://localhost:8082/api/orders
-curl "http://localhost:8082/api/orders?customerEmail=alice.nguyen@example.com"
-curl "http://localhost:8082/api/orders?status=SHIPPED"
-curl http://localhost:8082/api/orders/1
-curl -X POST http://localhost:8082/api/orders -H "Content-Type: application/json" \
-  -d '{"customerEmail":"dana.lopez@example.com","items":[{"productId":2,"productSku":"ELEC-1002","productName":"27-inch 4K Monitor","unitPrice":329.00,"quantity":2}]}'
-curl -X PUT http://localhost:8082/api/orders/4 -H "Content-Type: application/json" \
-  -d '{"customerEmail":"dana.lopez@example.com","status":"CONFIRMED","items":[{"productId":2,"productSku":"ELEC-1002","productName":"27-inch 4K Monitor","unitPrice":329.00,"quantity":1}]}'
-curl -X PATCH http://localhost:8082/api/orders/4/status -H "Content-Type: application/json" -d '{"status":"SHIPPED"}'
-curl -X DELETE http://localhost:8082/api/orders/4
-```
-
-Replace `9` and `4` with the ids returned by your POST requests. `totalAmount` is always computed by the server. Errors in both services use the same body:
-
-```json
-{"timestamp":"2026-10-02T04:10:17.895407Z","status":404,"error":"Not Found","message":"Product 42 not found","path":"/api/products/42"}
-```
+1. Open http://keycloak:8080/auth/realms/ecommerce/account and click **Sign In**.
+2. **Register:** click **Register**, fill in the form and submit. You land in the account console as the new user, who already has the customer role.
+3. **Password reset:** sign out, click **Sign In**, then **Forgot Password?**, and enter the username or email.
+4. Open http://localhost:8025. Mailpit shows the reset email from SFWE 510 Shop. Click the link and set a new password.
+5. Use the new credentials with the password grant (Postman folder 5).
 
 ## Postman
 
-1. Open Postman and choose **Import**.
-2. Select `postman/DillonKorey_Phase1_Postman.json`.
-3. The collection defines `productBaseUrl`, `orderBaseUrl`, and `configBaseUrl`. Change them under the collection's **Variables** tab if your hosts differ.
-4. Start the stack, then right-click the collection and choose **Run collection**. Keep the default order and click **Run**.
+Import `postman/DillonKorey_Phase2_Postman.json` and run the folders in order:
 
-The folders run in order: Config Server, Products, Orders, Error Cases. Each request checks its expected status code. Create requests store the new id in a collection variable that the following GET, PUT, PATCH, and DELETE requests use, so the collection can be run repeatedly. The collection runs cleanly in either profile.
+1. Service discovery and gateway
+2. Authentication (tokens, 401 without or with a forged token)
+3. Authorization (403 for customers, 201 and 204 for the admin)
+4. Bearer token across services (order calls product with the caller's token)
+5. Registered user (set `new_user` and `new_password` to the account you registered first)
 
-To run it from the command line instead:
+From the command line: `npx newman run postman/DillonKorey_Phase2_Postman.json --folder "2. Authentication"`. Each folder also runs on its own: a collection-level pre-request script fetches the admin and customer tokens when folder 2 has not stored them yet.
 
-```bash
-docker run --rm --network host -v "$PWD/postman:/etc/newman" postman/newman run DillonKorey_Phase1_Postman.json
-```
+`postman/DillonKorey_Phase1_Postman.json` is the Phase 1 collection. It called the services directly without tokens, so it no longer works against Phase 2.
 
-If your Docker setup does not support host networking, point the collection at the host instead:
+## Stress test (scalability and resilience)
 
-```bash
-docker run --rm -v "$PWD/postman:/etc/newman" postman/newman run DillonKorey_Phase1_Postman.json \
-  --env-var productBaseUrl=http://host.docker.internal:8081 \
-  --env-var orderBaseUrl=http://host.docker.internal:8082 \
-  --env-var configBaseUrl=http://host.docker.internal:8071
-```
-
-## Stop and Reset
-
-Stop the stack and keep the data:
+The Gatling simulation in `stress-test/` logs in each virtual user through Keycloak, then loops for 90 seconds: list products, view a product, place an order (order calls product), and view the order details (order calls product again). Every call goes through the gateway with a bearer token. It passes if at least 95% of requests succeed and the 95th percentile stays under 2 seconds.
 
 ```bash
-cd docker
-docker compose down
+./stress-test/run.sh                                   # 50 users
+./stress-test/run.sh -Dusers=150 -DdurationSeconds=120 # heavier run
 ```
 
-Stop the stack and delete both database volumes, so the next start creates fresh databases and reloads dev seed data:
+It runs in a Maven container on the Docker network, so only Docker is needed. The HTML report opens from `stress-test/target/gatling/`.
+
+**Scalability:** run once with one instance of each service, then scale and run again:
 
 ```bash
 cd docker
-docker compose down -v
+docker compose up -d --scale product-service=3 --scale order-service=2
 ```
+
+The new instances register with Eureka (check http://localhost:8070) and the gateway starts sending them traffic within a few seconds, with no configuration change. Compare the two reports' throughput and response times.
+
+**Resilience:** start a run, and while it is going stop one product instance:
+
+```bash
+docker stop $(docker ps -q -f name=product-service | head -n 1)
+```
+
+Eureka drops it, the gateway retries GETs on another instance, and the order service retries its catalog calls before the circuit breaker would open. The report should still show at least 95% success. The breaker's state is visible in the order service's health output: `docker compose exec order-service curl -s localhost:8082/actuator/health`.
+
+## Project layout
+
+| Folder | Contents |
+|---|---|
+| `config-server/` | Spring Cloud Config Server; all service config in `src/main/resources/config/` |
+| `eureka-server/` | Service discovery registry |
+| `gateway-server/` | Spring Cloud Gateway: routes, retry filter, token logging filter |
+| `product-service/` | Catalog context, Keycloak resource server |
+| `order-service/` | Ordering context, Keycloak resource server, calls the catalog with the caller's token |
+| `stress-test/` | Gatling simulation and `run.sh` |
+| `docker/` | `docker-compose.yml`, database init scripts, `keycloak/ecommerce-realm.json` |
+| `postman/` | Postman collections for Phase 1 and Phase 2 |
+| `docs/` | Canonical model and the Phase 2 security design |
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| 401 with a fresh token | The token was requested from `localhost:8080`, so its issuer does not match. Use `http://keycloak:8080` and check the hosts entry. |
+| Token request returns 401 `unauthorized_client` | Wrong client secret. |
+| 503 from the gateway right after startup | Services take 30 to 60 seconds to register with Eureka. Wait, or check http://localhost:8070. |
+| Keycloak page not loading for the first minute | Normal on Apple Silicon (amd64 image under emulation). |
+| No reset email in Mailpit | Use the realm's login page (`/realms/ecommerce/...`), not the master admin console, and check the user has an email address. |
+| Registered users or changes vanish | `docker compose down -v` deletes Keycloak's data and re-imports the realm file. Use `docker compose stop` / `start` to keep them. |
