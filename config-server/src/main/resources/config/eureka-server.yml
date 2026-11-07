@@ -1,0 +1,25 @@
+server:
+  port: 8070
+
+eureka:
+  instance:
+    hostname: eureka-server
+  client:
+    # This is the registry itself, so it neither registers nor fetches.
+    registerWithEureka: false
+    fetchRegistry: false
+    serviceUrl:
+      defaultZone: http://${eureka.instance.hostname}:${server.port}/eureka/
+  server:
+    # Shorter than the default 5 minutes so a newly started instance shows up quickly in the demo.
+    waitTimeInMsWhenSyncEmpty: 5
+    # Self-preservation keeps dead instances listed when many heartbeats stop at once.
+    # Off here so stopping a replica during the resilience demo removes it promptly.
+    enableSelfPreservation: false
+    evictionIntervalTimerInMs: 5000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

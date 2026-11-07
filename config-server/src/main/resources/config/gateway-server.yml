@@ -1,0 +1,57 @@
+server:
+  port: 8072
+
+eureka:
+  instance:
+    preferIpAddress: true
+  client:
+    registerWithEureka: true
+    fetchRegistry: true
+    # Refresh the local copy of the registry every 5 s (default 30 s) so scaled replicas
+    # start receiving traffic quickly during the scalability demo.
+    registryFetchIntervalSeconds: 5
+    serviceUrl:
+      defaultZone: ${EUREKA_URI:http://eureka-server:8070/eureka/}
+
+spring:
+  cloud:
+    gateway:
+      # One route per registered service, e.g. /product-service/api/products
+      discovery:
+        locator:
+          enabled: true
+          lowerCaseServiceId: true
+      # Clean public paths. lb:// resolves the service through Eureka and
+      # load-balances across every registered instance.
+      # Resilience at the edge: if an instance is stopped mid-request, retry a GET
+      # on another instance instead of returning the connection error to the client.
+      default-filters:
+        - name: Retry
+          args:
+            retries: 2
+            methods: GET
+            series: SERVER_ERROR
+      routes:
+        - id: product-service
+          uri: lb://product-service
+          predicates:
+            - Path=/api/products/**
+        - id: order-service
+          uri: lb://order-service
+          predicates:
+            - Path=/api/orders/**
+
+# How often the client-side load balancer refreshes its server list from the local
+# Eureka cache (default 30 s). Shorter so a stopped replica stops getting traffic quickly.
+ribbon:
+  ServerListRefreshInterval: 5000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,gateway
+
+logging:
+  level:
+    edu.arizona: INFO
