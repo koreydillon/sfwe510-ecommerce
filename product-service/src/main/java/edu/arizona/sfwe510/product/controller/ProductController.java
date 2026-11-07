@@ -3,6 +3,7 @@ package edu.arizona.sfwe510.product.controller;
 import java.net.URI;
 import java.util.List;
 
+import javax.annotation.security.RolesAllowed;
 import javax.validation.Valid;
 
 import org.springframework.http.ResponseEntity;
@@ -32,16 +33,20 @@ public class ProductController {
 		this.service = service;
 	}
 
+	@RolesAllowed({"ADMIN", "USER"})
 	@GetMapping
 	public List<Product> list(@RequestParam(required = false) Category category) {
 		return category == null ? service.getAll() : service.findByCategory(category);
 	}
 
+	@RolesAllowed({"ADMIN", "USER"})
 	@GetMapping("/{id}")
 	public Product get(@PathVariable Long id) {
 		return service.getById(id);
 	}
 
+	// Catalog changes are admin-only.
+	@RolesAllowed("ADMIN")
 	@PostMapping
 	public ResponseEntity<Product> create(@Valid @RequestBody ProductRequest request) {
 		Product created = service.create(request);
@@ -50,11 +55,13 @@ public class ProductController {
 		return ResponseEntity.created(location).body(created);
 	}
 
+	@RolesAllowed("ADMIN")
 	@PutMapping("/{id}")
 	public Product update(@PathVariable Long id, @Valid @RequestBody ProductRequest request) {
 		return service.update(id, request);
 	}
 
+	@RolesAllowed("ADMIN")
 	@DeleteMapping("/{id}")
 	public ResponseEntity<Void> delete(@PathVariable Long id) {
 		service.delete(id);

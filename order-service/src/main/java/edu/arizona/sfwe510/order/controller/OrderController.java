@@ -4,6 +4,7 @@ import java.net.URI;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import javax.annotation.security.RolesAllowed;
 import javax.validation.Valid;
 
 import org.springframework.http.ResponseEntity;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
+import edu.arizona.sfwe510.order.dto.OrderDetails;
 import edu.arizona.sfwe510.order.dto.OrderRequest;
 import edu.arizona.sfwe510.order.dto.StatusUpdateRequest;
 import edu.arizona.sfwe510.order.model.Order;
@@ -35,6 +37,7 @@ public class OrderController {
 		this.service = service;
 	}
 
+	@RolesAllowed({"ADMIN", "USER"})
 	@GetMapping
 	public List<Order> list(@RequestParam(required = false) String customerEmail,
 			@RequestParam(required = false) OrderStatus status) {
@@ -46,29 +49,50 @@ public class OrderController {
 		return status == null ? service.getAll() : service.findByStatus(status);
 	}
 
+	@RolesAllowed({"ADMIN", "USER"})
 	@GetMapping("/{id}")
 	public Order get(@PathVariable Long id) {
 		return service.getById(id);
 	}
 
+	/**
+	 * The order plus the live catalog entry for each item, fetched from the product
+	 * service through the gateway with the caller's bearer token. Demonstrates token
+	 * propagation across services.
+	 */
+	@RolesAllowed({"ADMIN", "USER"})
+	@GetMapping("/{id}/details")
+	public OrderDetails details(@PathVariable Long id) {
+		return service.getDetails(id);
+	}
+
+	/**
+	 * Customers and admins can place orders. Product name, SKU and price are looked up
+	 * in the product service with the caller's own token, so the client cannot set prices.
+	 */
+	@RolesAllowed({"ADMIN", "USER"})
 	@PostMapping
 	public ResponseEntity<Order> create(@Valid @RequestBody OrderRequest request) {
-		Order created = service.create(request);
+		Order created = service.createFromCatalog(request);
 		URI location = ServletUriComponentsBuilder.fromCurrentRequest()
 				.path("/{id}").buildAndExpand(created.getId()).toUri();
 		return ResponseEntity.created(location).body(created);
 	}
 
+	@RolesAllowed({"ADMIN", "USER"})
 	@PutMapping("/{id}")
 	public Order update(@PathVariable Long id, @Valid @RequestBody OrderRequest request) {
 		return service.update(id, request);
 	}
 
+	// Fulfilment status is changed by staff only.
+	@RolesAllowed("ADMIN")
 	@PatchMapping("/{id}/status")
 	public Order updateStatus(@PathVariable Long id, @Valid @RequestBody StatusUpdateRequest request) {
 		return service.updateStatus(id, request.getStatus());
 	}
 
+	@RolesAllowed("ADMIN")
 	@DeleteMapping("/{id}")
 	public ResponseEntity<Void> delete(@PathVariable Long id) {
 		service.delete(id);
