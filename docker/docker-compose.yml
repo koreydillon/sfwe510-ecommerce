@@ -1,10 +1,26 @@
+# SFWE 510 e-commerce system, Phase 2 (security).
+#
 # Profile is chosen at launch time:
-#   docker compose up --build              -> dev
-#   PROFILE=prod docker compose up --build -> prod
+#   docker compose up --build -d                     -> dev
+#   PROFILE=prod docker compose up --build -d        -> prod
+# Scale the services behind the gateway:
+#   docker compose up -d --scale product-service=3 --scale order-service=2
+#
+# Only these ports are published to the host:
+#   8072 gateway (the single entry point for every API call)
+#   8080 keycloak (log in, register, reset password, get tokens)
+#   8025 mailpit (web inbox that catches Keycloak's emails)
+#   8070 eureka dashboard and 8071 config server (for the demo; not needed by clients)
+# The services and databases have no host ports, so the gateway is the only way in.
+#
+# A fixed project name so these containers never collide with another project whose
+# compose file also lives in a folder called docker.
+name: sfwe510
+
 services:
   config-server:
     build: ../config-server
-    image: sfwe510/config-server:0.0.1-SNAPSHOT
+    image: sfwe510/config-server:0.0.2-SNAPSHOT
     ports:
       - "8071:8071"
     healthcheck:
@@ -16,10 +32,68 @@ services:
     networks:
       - backend
 
+  eureka-server:
+    build: ../eureka-server
+    image: sfwe510/eureka-server:0.0.2-SNAPSHOT
+    environment:
+      CONFIG_SERVER_URI: "http://config-server:8071"
+    depends_on:
+      config-server:
+        condition: service_healthy
+    ports:
+      - "8070:8070"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8070/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - backend
+
+  gateway-server:
+    build: ../gateway-server
+    image: sfwe510/gateway-server:0.0.2-SNAPSHOT
+    environment:
+      CONFIG_SERVER_URI: "http://config-server:8071"
+      EUREKA_URI: "http://eureka-server:8070/eureka/"
+    depends_on:
+      config-server:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+    ports:
+      - "8072:8072"
+    networks:
+      - backend
+
+  keycloak:
+    # Keycloak 11.0.2 matches the keycloak-adapter-bom version used by the services.
+    # The old jboss/keycloak repository is gone from Docker Hub; this is the same image
+    # from Keycloak's own registry. amd64 only, so Apple Silicon runs it under Rosetta.
+    image: quay.io/keycloak/keycloak:11.0.2
+    platform: linux/amd64
+    environment:
+      KEYCLOAK_USER: "admin"
+      KEYCLOAK_PASSWORD: "admin"
+      KEYCLOAK_IMPORT: "/tmp/ecommerce-realm.json"
+    volumes:
+      - ./keycloak/ecommerce-realm.json:/tmp/ecommerce-realm.json:ro
+    ports:
+      - "8080:8080"
+    networks:
+      - backend
+
+  mailpit:
+    # Catches the password-reset emails Keycloak sends. Inbox at http://localhost:8025
+    image: axllent/mailpit:v1.20
+    ports:
+      - "8025:8025"
+    networks:
+      - backend
+
   product-db:
     image: postgres:16
-    ports:
-      - "5433:5432"
     environment:
       POSTGRES_USER: "postgres"
       POSTGRES_PASSWORD: "postgres"
@@ -36,8 +110,6 @@ services:
 
   order-db:
     image: postgres:16
-    ports:
-      - "5434:5432"
     environment:
       POSTGRES_USER: "postgres"
       POSTGRES_PASSWORD: "postgres"
@@ -54,10 +126,12 @@ services:
 
   product-service:
     build: ../product-service
-    image: sfwe510/product-service:0.0.1-SNAPSHOT
+    image: sfwe510/product-service:0.0.2-SNAPSHOT
     environment:
       SPRING_PROFILES_ACTIVE: "${PROFILE:-dev}"
       CONFIG_SERVER_URI: "http://config-server:8071"
+      EUREKA_URI: "http://eureka-server:8070/eureka/"
+      KEYCLOAK_URL: "http://keycloak:8080/auth"
       DB_HOST: "product-db"
       DB_PORT: "5432"
       DB_USERNAME: "postgres"
@@ -65,19 +139,22 @@ services:
     depends_on:
       config-server:
         condition: service_healthy
+      eureka-server:
+        condition: service_healthy
       product-db:
         condition: service_healthy
-    ports:
-      - "8081:8081"
     networks:
       - backend
 
   order-service:
     build: ../order-service
-    image: sfwe510/order-service:0.0.1-SNAPSHOT
+    image: sfwe510/order-service:0.0.2-SNAPSHOT
     environment:
       SPRING_PROFILES_ACTIVE: "${PROFILE:-dev}"
       CONFIG_SERVER_URI: "http://config-server:8071"
+      EUREKA_URI: "http://eureka-server:8070/eureka/"
+      KEYCLOAK_URL: "http://keycloak:8080/auth"
+      CATALOG_URL: "http://gateway-server:8072/api/products"
       DB_HOST: "order-db"
       DB_PORT: "5432"
       DB_USERNAME: "postgres"
@@ -85,10 +162,10 @@ services:
     depends_on:
       config-server:
         condition: service_healthy
+      eureka-server:
+        condition: service_healthy
       order-db:
         condition: service_healthy
-    ports:
-      - "8082:8082"
     networks:
       - backend
 
@@ -98,4 +175,6 @@ volumes:
 
 networks:
   backend:
+    # Fixed name so the Gatling container can join it (see stress-test/run.sh).
+    name: ecommerce-backend
     driver: bridge

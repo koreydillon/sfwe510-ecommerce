@@ -25,3 +25,30 @@ management:
     web:
       exposure:
         include: health,info
+  endpoint:
+    health:
+      show-details: always
+
+eureka:
+  instance:
+    preferIpAddress: true
+  client:
+    registerWithEureka: true
+    fetchRegistry: true
+    serviceUrl:
+      defaultZone: ${EUREKA_URI:http://eureka-server:8070/eureka/}
+
+# Keycloak resource server settings (Keycloak Spring Boot adapter 11.0.2).
+keycloak:
+  realm: ecommerce
+  # Must match the token issuer, so clients request tokens from http://keycloak:8080 as well.
+  auth-server-url: ${KEYCLOAK_URL:http://keycloak:8080/auth}
+  ssl-required: external
+  resource: ecommerce-app
+  credentials:
+    secret: ${KEYCLOAK_CLIENT_SECRET:3f6c2b8e-9d41-4a7e-b5c0-7e2a91d4f863}
+  # Read roles from the token's client roles for ecommerce-app (ADMIN, USER).
+  use-resource-role-mappings: true
+  # A REST service: accept bearer tokens only, never redirect to a login page.
+  bearer-only: true
+  principal-attribute: preferred_username
