@@ -8,12 +8,38 @@ Phase 1 (canonical model, Docker, dev and prod profiles) is unchanged underneath
 
 | Requirement | How it is done |
 |---|---|
-| Deployed to the cloud | The whole stack runs on a cloud VM with Docker Compose. `deploy/cloud-init.sh` provisions a fresh Ubuntu VM (AWS EC2, DigitalOcean, Azure and similar): installs Docker, clones this repo, builds every image from source and starts the system. Clients reach it on the VM's public address. |
+| Deployed to the cloud | The whole stack runs on a cloud VM with Docker Compose. The demo deployment is a GitHub Codespaces VM (4 cores, 16 GB) created from the `phase-3` branch, with the gateway, Keycloak, Eureka and Zipkin ports published on public HTTPS addresses. `deploy/cloud-init.sh` does the same on a plain Ubuntu VM (AWS EC2, DigitalOcean, Azure and similar): installs Docker, clones this repo, builds every image from source and starts the system. |
 | Messaging | Kafka (Spring Cloud Stream). When a customer places an order, order-service publishes `ORDER_PLACED` to the `orderEvents` topic. product-service consumes it (consumer group `productGroup`) and reserves the stock, so the two contexts stay decoupled: the order is saved even if the catalog is busy, and the catalog catches up from Kafka. |
 | Trace collection and visualization | Spring Cloud Sleuth in the gateway and both services, sampling every request, reporting to Zipkin. One order is one trace: gateway, order-service, the order-to-product call (token propagated), the Kafka publish and the product-service consumer. The gateway returns the trace ID in the `X-Trace-Id` response header. |
 | Under a stress test | The Gatling simulation in `stress-test/` drives authenticated load (token, browse, place orders, read order details) against the deployed system while Zipkin records the traces and Kafka carries an event per order. |
 
-### Deploy to a cloud VM
+### Deploy to GitHub Codespaces (the host used for the demo)
+
+Needs the GitHub CLI with the `codespace` scope (`gh auth refresh -h github.com -s codespace`).
+
+```bash
+# 1. Create a 4-core, 16 GB codespace from the phase-3 branch. The command prints its name.
+gh codespace create -R koreydillon/sfwe510-ecommerce -b phase-3 -m standardLinux32gb --idle-timeout 240m
+
+# 2. Build and start the system inside it. The first build takes about 10 minutes.
+gh codespace ssh -c <name> -- 'echo "127.0.0.1 keycloak" | sudo tee -a /etc/hosts
+  cd /workspaces/sfwe510-ecommerce/docker && docker compose up --build -d'
+
+# 3. Publish the four client-facing ports. If the ports are not listed yet (gh codespace ports -c <name>),
+#    run this once and stop it with Ctrl+C: gh codespace ports forward 8072:18072 8080:18080 8070:18070 9411:19411 -c <name>
+gh codespace ports visibility 8072:public 8080:public 8070:public 9411:public -c <name>
+```
+
+Each port gets its own public HTTPS address, `https://<name>-<port>.app.github.dev`:
+
+- API through the gateway: `https://<name>-8072.app.github.dev/api/products`
+- Tokens: `https://<name>-8080.app.github.dev/auth/realms/ecommerce/protocol/openid-connect/token`
+- Zipkin: `https://<name>-9411.app.github.dev/zipkin/`
+- Eureka: `https://<name>-8070.app.github.dev`
+
+Import `postman/DillonKorey_Phase3_Postman.json` and set the gateway, keycloak, eureka and zipkin variables to those four addresses (replace the whole `http://CLOUD_HOST:<port>` value). GitHub terminates TLS in front of the ports; the services themselves are unchanged. In the commands further down, the repo is at `/workspaces/sfwe510-ecommerce` in a codespace.
+
+### Deploy to a plain cloud VM
 
 1. Create an Ubuntu 22.04 or 24.04 VM with 4 vCPUs and 16 GB of memory (for example AWS EC2 `t3.xlarge`) and a 30 GB disk.
 2. Allow inbound TCP 22, 8072 (gateway), 8080 (Keycloak tokens), 9411 (Zipkin) and 8070 (Eureka dashboard).
@@ -29,7 +55,7 @@ The realm's frontend URL is `http://keycloak:8080/auth`, so every token carries 
 
 ### Stress test on the deployed system
 
-On the VM:
+On the VM (in a codespace the repo is at `/workspaces/sfwe510-ecommerce` instead of `/opt/sfwe510-ecommerce`):
 
 ```bash
 cd /opt/sfwe510-ecommerce/stress-test
