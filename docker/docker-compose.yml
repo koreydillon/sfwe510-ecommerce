@@ -211,6 +211,12 @@ services:
   zipkin:
     # Trace UI at http://<host>:9411/zipkin/ . Spans are kept in memory.
     image: openzipkin/zipkin:2.24
+    environment:
+      # Room for a full stress test: every request is sampled, so a one-minute run stores
+      # tens of thousands of spans. The oldest traces are dropped past MEM_MAX_SPANS.
+      JAVA_OPTS: -Xms512m -Xmx3g -XX:+ExitOnOutOfMemoryError
+      MEM_MAX_SPANS: 300000
+    restart: unless-stopped
     ports:
       - "9411:9411"
     networks:
