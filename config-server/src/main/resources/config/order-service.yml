@@ -2,6 +2,26 @@ server:
   port: 8082
 
 spring:
+  # Phase 3: distributed tracing. Every request is sampled and reported to Zipkin over HTTP.
+  # (The Kafka binder puts spring-kafka on the classpath, which could otherwise make Sleuth
+  # send spans to a Kafka topic instead of Zipkin's HTTP endpoint.)
+  zipkin:
+    baseUrl: ${ZIPKIN_URL:http://zipkin:9411}
+    sender:
+      type: web
+  sleuth:
+    sampler:
+      probability: 1.0
+  # Phase 3: messaging. ORDER_PLACED events go to the orderEvents topic on Kafka.
+  cloud:
+    stream:
+      bindings:
+        output:
+          destination: orderEvents
+          content-type: application/json
+      kafka:
+        binder:
+          brokers: ${KAFKA_BROKERS:kafka:9092}
   datasource:
     username: ${DB_USERNAME:postgres}
     password: ${DB_PASSWORD:postgres}

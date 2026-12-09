@@ -1,8 +1,54 @@
-# SFWE 510 E-Commerce Microservices (Phase 2: Security)
+# SFWE 510 E-Commerce Microservices (Phase 3: Deployment)
 
 A product catalog and customer orders, built as two Spring Boot microservices behind a Spring Cloud Gateway. Keycloak handles authentication, authorization, user registration and password reset. Eureka handles service discovery. A Gatling stress test drives authenticated traffic through the gateway to show scalability and resilience.
 
 Phase 1 (canonical model, Docker, dev and prod profiles) is unchanged underneath. See `docs/CANONICAL_MODEL.md`. The design for Phase 2 is in `docs/PHASE2_SECURITY.md`.
+
+## Phase 3: deployed to the cloud, with messaging and tracing
+
+| Requirement | How it is done |
+|---|---|
+| Deployed to the cloud | The whole stack runs on a cloud VM with Docker Compose. `deploy/cloud-init.sh` provisions a fresh Ubuntu VM (AWS EC2, DigitalOcean, Azure and similar): installs Docker, clones this repo, builds every image from source and starts the system. Clients reach it on the VM's public address. |
+| Messaging | Kafka (Spring Cloud Stream). When a customer places an order, order-service publishes `ORDER_PLACED` to the `orderEvents` topic. product-service consumes it (consumer group `productGroup`) and reserves the stock, so the two contexts stay decoupled: the order is saved even if the catalog is busy, and the catalog catches up from Kafka. |
+| Trace collection and visualization | Spring Cloud Sleuth in the gateway and both services, sampling every request, reporting to Zipkin. One order is one trace: gateway, order-service, the order-to-product call (token propagated), the Kafka publish and the product-service consumer. The gateway returns the trace ID in the `X-Trace-Id` response header. |
+| Under a stress test | The Gatling simulation in `stress-test/` drives authenticated load (token, browse, place orders, read order details) against the deployed system while Zipkin records the traces and Kafka carries an event per order. |
+
+### Deploy to a cloud VM
+
+1. Create an Ubuntu 22.04 or 24.04 VM with 4 vCPUs and 16 GB of memory (for example AWS EC2 `t3.xlarge`) and a 30 GB disk.
+2. Allow inbound TCP 22, 8072 (gateway), 8080 (Keycloak tokens), 9411 (Zipkin) and 8070 (Eureka dashboard).
+3. Pass `deploy/cloud-init.sh` as the VM's user data, or SSH in and run `sudo bash deploy/cloud-init.sh`. The first build takes about 10 minutes.
+4. Point clients at `http://<public-ip>`:
+   - API through the gateway: `http://<public-ip>:8072/api/products`
+   - Tokens: `http://<public-ip>:8080/auth/realms/ecommerce/protocol/openid-connect/token`
+   - Zipkin: `http://<public-ip>:9411/zipkin/`
+   - Eureka: `http://<public-ip>:8070`
+5. Import `postman/DillonKorey_Phase3_Postman.json` and replace `CLOUD_HOST` in the gateway, keycloak, eureka and zipkin variables with the public address.
+
+The realm's frontend URL is `http://keycloak:8080/auth`, so every token carries that issuer whether it was requested from the public address or from inside the Docker network, and the services accept it. The realm allows plain HTTP for this course deployment; a production deployment would put TLS in front of the gateway and Keycloak.
+
+### Stress test on the deployed system
+
+On the VM:
+
+```bash
+cd /opt/sfwe510-ecommerce/stress-test
+./run.sh -Dusers=50 -DdurationSeconds=60
+```
+
+Then open Zipkin, pick `order-service`, and look at any `post /api/orders` trace, or follow the Kafka message on the VM:
+
+```bash
+docker compose -f /opt/sfwe510-ecommerce/docker/docker-compose.yml exec kafka \
+  /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orderEvents --from-beginning
+```
+
+### Phase 3 ports
+
+| Component | Port | Notes |
+|---|---|---|
+| zipkin | 9411 | Trace UI and API |
+| kafka | none | Reachable only inside the Docker network as `kafka:9092` |
 
 ## What Phase 2 adds
 

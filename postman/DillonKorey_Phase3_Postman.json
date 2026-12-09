@@ -1,0 +1,1181 @@
+{
+  "info": {
+    "name": "DillonKorey_Phase3_Postman",
+    "description": "SFWE 510 Project Phase 3: the system deployed to a cloud VM. The gateway, keycloak, eureka and zipkin variables point at the VM's public address (ports 8072, 8080, 8070 and 9411). Folders 1 to 4 repeat the Phase 2 checks against the cloud deployment. Folder 5 shows the Kafka message (order placed, stock reserved by the product service) and the trace of the same request in Zipkin.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "gateway",
+      "value": "http://CLOUD_HOST:8072"
+    },
+    {
+      "key": "keycloak",
+      "value": "http://CLOUD_HOST:8080"
+    },
+    {
+      "key": "eureka",
+      "value": "http://CLOUD_HOST:8070"
+    },
+    {
+      "key": "client_id",
+      "value": "ecommerce-app"
+    },
+    {
+      "key": "client_secret",
+      "value": "3f6c2b8e-9d41-4a7e-b5c0-7e2a91d4f863"
+    },
+    {
+      "key": "admin_user",
+      "value": "shop.admin"
+    },
+    {
+      "key": "admin_password",
+      "value": "Password1!"
+    },
+    {
+      "key": "customer_user",
+      "value": "shop.customer"
+    },
+    {
+      "key": "customer_password",
+      "value": "Password1!"
+    },
+    {
+      "key": "admin_token",
+      "value": ""
+    },
+    {
+      "key": "customer_token",
+      "value": ""
+    },
+    {
+      "key": "new_product_id",
+      "value": ""
+    },
+    {
+      "key": "order_id",
+      "value": ""
+    },
+    {
+      "key": "zipkin",
+      "value": "http://CLOUD_HOST:9411"
+    },
+    {
+      "key": "trace_id",
+      "value": ""
+    },
+    {
+      "key": "stock_before",
+      "value": ""
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Lets any folder run on its own (newman --folder). If a folder needs the admin or",
+          "// customer token and folder 2 has not run in this session, fetch them here with the",
+          "// same password grant. Requests to the token endpoint itself are left alone.",
+          "if (pm.request.url.toString().includes('openid-connect/token')) { return; }",
+          "",
+          "function fetchToken(user, password, variable, done) {",
+          "    pm.sendRequest({",
+          "        url: pm.collectionVariables.get('keycloak') + '/auth/realms/ecommerce/protocol/openid-connect/token',",
+          "        method: 'POST',",
+          "        header: { 'Content-Type': 'application/x-www-form-urlencoded' },",
+          "        auth: { type: 'basic', basic: [",
+          "            { key: 'username', value: pm.collectionVariables.get('client_id') },",
+          "            { key: 'password', value: pm.collectionVariables.get('client_secret') } ] },",
+          "        body: { mode: 'urlencoded', urlencoded: [",
+          "            { key: 'grant_type', value: 'password' },",
+          "            { key: 'username', value: user },",
+          "            { key: 'password', value: password } ] }",
+          "    }, (err, res) => {",
+          "        if (!err && res.code === 200) {",
+          "            pm.collectionVariables.set(variable, res.json().access_token);",
+          "        } else {",
+          "            console.log('Could not get a token for ' + user + ': ' + (err || res.code));",
+          "        }",
+          "        done();",
+          "    });",
+          "}",
+          "",
+          "const needAdmin = !pm.collectionVariables.get('admin_token');",
+          "const needCustomer = !pm.collectionVariables.get('customer_token');",
+          "if (needAdmin) {",
+          "    fetchToken(pm.collectionVariables.get('admin_user'), pm.collectionVariables.get('admin_password'), 'admin_token', () => {",
+          "        if (needCustomer) {",
+          "            fetchToken(pm.collectionVariables.get('customer_user'), pm.collectionVariables.get('customer_password'), 'customer_token', () => {});",
+          "        }",
+          "    });",
+          "} else if (needCustomer) {",
+          "    fetchToken(pm.collectionVariables.get('customer_user'), pm.collectionVariables.get('customer_password'), 'customer_token', () => {});",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Service discovery and gateway",
+      "item": [
+        {
+          "name": "Eureka: registered services",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{eureka}}/eureka/apps",
+              "host": [
+                "{{eureka}}"
+              ],
+              "path": [
+                "eureka",
+                "apps"
+              ]
+            },
+            "description": "Every instance registered with Eureka. Scale a service and run this again to see more instances.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const apps = pm.response.json().applications.application.map(a => a.name + ' x' + a.instance.length);",
+                  "console.log(apps);",
+                  "pm.test('Gateway, product and order services registered', () => { const s = apps.join(' '); ['GATEWAY-SERVER','PRODUCT-SERVICE','ORDER-SERVICE'].forEach(n => pm.expect(s).to.include(n)); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Gateway: routes",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{gateway}}/actuator/gateway/routes",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "actuator",
+                "gateway",
+                "routes"
+              ]
+            },
+            "description": "Routes the gateway built: /api/products/** and /api/orders/** to lb:// service IDs resolved through Eureka.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Authentication",
+      "item": [
+        {
+          "name": "Token: shop.admin (ecommerce-admin)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('admin_token', body.access_token);",
+                  "const p = JSON.parse(atob(body.access_token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));",
+                  "const roles = ((p.resource_access || {})['ecommerce-app'] || {}).roles || [];",
+                  "console.log(p.preferred_username, 'client roles:', roles, 'expires in', body.expires_in, 's');",
+                  "pm.test('Token carries ecommerce-app client roles', () => pm.expect(roles.length).to.be.above(0));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{client_id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{client_secret}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "grant_type",
+                  "value": "password",
+                  "type": "text"
+                },
+                {
+                  "key": "username",
+                  "value": "{{admin_user}}",
+                  "type": "text"
+                },
+                {
+                  "key": "password",
+                  "value": "{{admin_password}}",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{keycloak}}/auth/realms/ecommerce/protocol/openid-connect/token",
+              "host": [
+                "{{keycloak}}"
+              ],
+              "path": [
+                "auth",
+                "realms",
+                "ecommerce",
+                "protocol",
+                "openid-connect",
+                "token"
+              ]
+            },
+            "description": "Password grant against Keycloak (not through the gateway). Client ID and secret in Basic auth, user credentials as form fields. Keycloak's realm frontend URL is http://keycloak:8080/auth, so the token's issuer matches what the services expect whatever address the token was requested from."
+          }
+        },
+        {
+          "name": "Token: shop.customer (ecommerce-user)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('customer_token', body.access_token);",
+                  "const p = JSON.parse(atob(body.access_token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));",
+                  "const roles = ((p.resource_access || {})['ecommerce-app'] || {}).roles || [];",
+                  "console.log(p.preferred_username, 'client roles:', roles, 'expires in', body.expires_in, 's');",
+                  "pm.test('Token carries ecommerce-app client roles', () => pm.expect(roles.length).to.be.above(0));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{client_id}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{client_secret}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "grant_type",
+                  "value": "password",
+                  "type": "text"
+                },
+                {
+                  "key": "username",
+                  "value": "{{customer_user}}",
+                  "type": "text"
+                },
+                {
+                  "key": "password",
+                  "value": "{{customer_password}}",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{keycloak}}/auth/realms/ecommerce/protocol/openid-connect/token",
+              "host": [
+                "{{keycloak}}"
+              ],
+              "path": [
+                "auth",
+                "realms",
+                "ecommerce",
+                "protocol",
+                "openid-connect",
+                "token"
+              ]
+            },
+            "description": "Password grant against Keycloak (not through the gateway). Client ID and secret in Basic auth, user credentials as form fields. Keycloak's realm frontend URL is http://keycloak:8080/auth, so the token's issuer matches what the services expect whatever address the token was requested from."
+          }
+        },
+        {
+          "name": "GET products with NO token (expect 401)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{gateway}}/api/products",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "products"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 Unauthorized without a token', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "GET products with a forged token (expect 401)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer eyJhbGciOiJSUzI1NiJ9.eyJwcmVmZXJyZWRfdXNlcm5hbWUiOiJoYWNrZXIifQ.bm90LWEtc2lnbmF0dXJl"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/api/products",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "products"
+              ]
+            },
+            "description": "A token not signed by Keycloak's realm key is rejected by the service.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 for a token Keycloak did not sign', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "GET products as customer (expect 200)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{gateway}}/api/products",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "products"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. Authorization (roles)",
+      "item": [
+        {
+          "name": "POST product as customer (expect 403)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/api/products",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "products"
+              ]
+            },
+            "description": "Catalog changes are @RolesAllowed(\"ADMIN\").",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sku\": \"TEST-{{$randomInt}}\",\n  \"name\": \"Phase 2 Test Product\",\n  \"description\": \"Created by the admin to test authorization\",\n  \"price\": 19.99,\n  \"category\": \"SPORTS\",\n  \"stockQuantity\": 10,\n  \"active\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 Forbidden for USER', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "POST product as admin (expect 201)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/api/products",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "products"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sku\": \"TEST-{{$randomInt}}\",\n  \"name\": \"Phase 2 Test Product\",\n  \"description\": \"Created by the admin to test authorization\",\n  \"price\": 19.99,\n  \"category\": \"SPORTS\",\n  \"stockQuantity\": 10,\n  \"active\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('new_product_id', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "DELETE product as customer (expect 403)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{gateway}}/api/products/{{new_product_id}}",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "products",
+                "{{new_product_id}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 Forbidden for USER', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "DELETE product as admin (expect 204)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{gateway}}/api/products/{{new_product_id}}",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "products",
+                "{{new_product_id}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Bearer token passed across services",
+      "item": [
+        {
+          "name": "POST order as customer, only productId + quantity (expect 201)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/api/orders",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "orders"
+              ]
+            },
+            "description": "The order service calls GET /api/products/1 through the gateway with the customer's token (KeycloakRestTemplate) and fills in sku, name and price itself.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerEmail\": \"alice.nguyen@example.com\",\n  \"items\": [\n    {\n      \"productId\": 1,\n      \"quantity\": 2\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.to.have.status(201));",
+                  "const o = pm.response.json(); pm.collectionVariables.set('order_id', o.id);",
+                  "pm.test('Name and price came from the product service', () => { pm.expect(o.items[0].productName).to.be.a('string').and.not.empty; pm.expect(o.items[0].unitPrice).to.be.above(0); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "GET order details (order -> product with same token)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{gateway}}/api/orders/{{order_id}}/details",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{order_id}}",
+                "details"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const d = pm.response.json();",
+                  "pm.test('Product service saw the same user', () => pm.expect(d.requestedBy).to.eql(pm.collectionVariables.get('customer_user')));",
+                  "pm.test('Live catalog data returned', () => pm.expect(Object.keys(d.currentCatalog).length).to.be.above(0));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "PATCH order status as customer (expect 403)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/api/orders/{{order_id}}/status",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{order_id}}",
+                "status"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"SHIPPED\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 Forbidden for USER', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "DELETE order as customer (expect 403)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{gateway}}/api/orders/{{order_id}}",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{order_id}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('403 Forbidden for USER', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "DELETE order as admin (expect 204)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{gateway}}/api/orders/{{order_id}}",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "{{order_id}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{admin_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "POST order with unknown product (expect 400)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/api/orders",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "orders"
+              ]
+            },
+            "description": "The product service answers 404; the order service turns it into a 400 without tripping the circuit breaker.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerEmail\": \"alice.nguyen@example.com\",\n  \"items\": [\n    {\n      \"productId\": 99999,\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5. Messaging (Kafka) and distributed tracing (Zipkin)",
+      "item": [
+        {
+          "name": "GET product 1: stock before the order",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{gateway}}/api/products/1",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "products",
+                "1"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('stock_before', pm.response.json().stockQuantity);",
+                  "pm.test('Gateway returns the trace ID', () => pm.expect(pm.response.headers.get('X-Trace-Id')).to.match(/^[0-9a-f]{16,32}$/));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "POST order for 2 x product 1 (publishes ORDER_PLACED to Kafka)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway}}/api/orders",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "orders"
+              ]
+            },
+            "description": "order-service saves the order, then publishes ORDER_PLACED to the orderEvents topic. product-service consumes it and reserves the stock.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerEmail\": \"alice.nguyen@example.com\",\n  \"items\": [\n    {\n      \"productId\": 1,\n      \"quantity\": 2\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('order_id', pm.response.json().id);",
+                  "pm.collectionVariables.set('trace_id', pm.response.headers.get('X-Trace-Id'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "GET product 1: stock reserved by the Kafka consumer",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{gateway}}/api/products/1",
+              "host": [
+                "{{gateway}}"
+              ],
+              "path": [
+                "api",
+                "products",
+                "1"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customer_token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Kafka delivery and span reporting are asynchronous; wait 4 s first.",
+                  "setTimeout(() => {}, 4000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const before = Number(pm.collectionVariables.get('stock_before'));",
+                  "pm.test('Stock went down by 2 (or to 0)', () => pm.expect(pm.response.json().stockQuantity).to.eql(Math.max(0, before - 2)));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Zipkin: the order's trace across gateway, order and product services",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{zipkin}}/api/v2/trace/{{trace_id}}",
+              "host": [
+                "{{zipkin}}"
+              ],
+              "path": [
+                "api",
+                "v2",
+                "trace",
+                "{{trace_id}}"
+              ]
+            },
+            "description": "Open {{zipkin}}/zipkin/traces/{{trace_id}} in a browser to see the timeline with each service's time.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Kafka delivery and span reporting are asynchronous; wait 5 s first.",
+                  "setTimeout(() => {}, 5000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const services = [...new Set(pm.response.json().map(s => s.localEndpoint.serviceName))];",
+                  "console.log(services);",
+                  "pm.test('Spans from gateway, order and product services', () => pm.expect(services).to.include.members(['gateway-server', 'order-service', 'product-service']));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Zipkin: services reporting traces",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{zipkin}}/api/v2/services",
+              "host": [
+                "{{zipkin}}"
+              ],
+              "path": [
+                "api",
+                "v2",
+                "services"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('All three Spring services report', () => pm.expect(pm.response.json()).to.include.members(['gateway-server', 'order-service', 'product-service']));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

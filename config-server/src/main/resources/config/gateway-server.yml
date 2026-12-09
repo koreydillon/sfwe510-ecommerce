@@ -14,6 +14,16 @@ eureka:
       defaultZone: ${EUREKA_URI:http://eureka-server:8070/eureka/}
 
 spring:
+  # Phase 3: distributed tracing. Every request is sampled and reported to Zipkin over HTTP.
+  # (The Kafka binder puts spring-kafka on the classpath, which could otherwise make Sleuth
+  # send spans to a Kafka topic instead of Zipkin's HTTP endpoint.)
+  zipkin:
+    baseUrl: ${ZIPKIN_URL:http://zipkin:9411}
+    sender:
+      type: web
+  sleuth:
+    sampler:
+      probability: 1.0
   cloud:
     gateway:
       # One route per registered service, e.g. /product-service/api/products

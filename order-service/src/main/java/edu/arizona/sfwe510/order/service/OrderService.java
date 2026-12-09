@@ -19,6 +19,7 @@ import edu.arizona.sfwe510.order.client.ProductSnapshot;
 import edu.arizona.sfwe510.order.dto.OrderDetails;
 import edu.arizona.sfwe510.order.dto.OrderItemRequest;
 import edu.arizona.sfwe510.order.dto.OrderRequest;
+import edu.arizona.sfwe510.order.events.OrderEventPublisher;
 import edu.arizona.sfwe510.order.exception.CatalogUnavailableException;
 import edu.arizona.sfwe510.order.exception.ProductNotFoundException;
 import edu.arizona.sfwe510.order.exception.ResourceNotFoundException;
@@ -35,10 +36,12 @@ public class OrderService {
 
 	private final OrderRepository repository;
 	private final ProductClient productClient;
+	private final OrderEventPublisher events;
 
-	public OrderService(OrderRepository repository, ProductClient productClient) {
+	public OrderService(OrderRepository repository, ProductClient productClient, OrderEventPublisher events) {
 		this.repository = repository;
 		this.productClient = productClient;
+		this.events = events;
 	}
 
 	@Transactional(readOnly = true)
@@ -93,7 +96,10 @@ public class OrderService {
 				log.warn("Catalog down, accepting client snapshot for product {}", item.getProductId());
 			}
 		}
-		return create(request);
+		Order saved = create(request);
+		// Phase 3: tell the catalog asynchronously, over Kafka, so it can reserve the stock.
+		events.orderPlaced(saved);
+		return saved;
 	}
 
 	/**
