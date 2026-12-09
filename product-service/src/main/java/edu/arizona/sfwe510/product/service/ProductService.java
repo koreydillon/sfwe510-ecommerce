@@ -80,4 +80,22 @@ public class ProductService {
 		product.setStockQuantity(request.getStockQuantity());
 		product.setActive(request.getActive() == null || request.getActive());
 	}
+
+	/**
+	 * Phase 3: reserves stock for an order placed in the order service (consumed from Kafka).
+	 * Stock never goes below zero. Returns the new quantity, or null if the product is gone.
+	 */
+	public Integer reserveStock(Long productId, int quantity) {
+		Product product = repository.findById(productId).orElse(null);
+		if (product == null) {
+			log.warn("Order referenced product {}, which no longer exists; nothing to reserve", productId);
+			return null;
+		}
+		int before = product.getStockQuantity() == null ? 0 : product.getStockQuantity();
+		int after = Math.max(0, before - quantity);
+		product.setStockQuantity(after);
+		repository.save(product);
+		log.info("Stock for product {} ({}) reserved: {} -> {}", productId, product.getSku(), before, after);
+		return after;
+	}
 }
